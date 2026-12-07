@@ -41,7 +41,7 @@
 
       <div style="display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 320px; margin: 0 auto;">
         <button id="btn-verify-code" class="btn btn-primary btn-lg" style="width: 100%;">
-          Verify & Start Exam →
+          Verify Code & Proceed to Face Check-In →
         </button>
         <button id="btn-exit-login" class="btn btn-outline" style="width: 100%; margin-top: 4px; border-color: rgba(239, 68, 68, 0.2); color: var(--red);">
           ❌ Exit secureVision
@@ -49,6 +49,94 @@
       </div>
       
       <p class="hint" style="margin-top: 24px;">🔒 This session will lock down your environment and stream telemetry to your proctor.</p>
+    </div>
+  </div>
+
+  <!-- Biometric Face & ID Check-in View -->
+  <div id="view-face-checkin" class="view">
+    <div class="screen-center" style="max-width: 540px;">
+      <div class="logo" style="font-size: 2.8rem; margin-bottom: 2px;">🛡️</div>
+      <h1 style="font-size: 1.7rem; margin-bottom: 4px;">Examinee Identity Check-In</h1>
+      <p class="subtitle" style="font-size: 0.85rem; margin-bottom: 14px;">
+        Verify your identity using your face and student ID card before entering the secure testing environment.
+      </p>
+
+      <!-- Registered Student Identity Preview Badge -->
+      <div id="checkin-user-badge" class="hidden" style="display: flex; align-items: center; justify-content: space-around; gap: 12px; margin-bottom: 14px; background: rgba(255,255,255,0.04); padding: 8px 16px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.1);">
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <img id="checkin-registered-photo" src="" alt="Registered Face" style="width: 36px; height: 36px; border-radius: 50%; object-fit: cover; border: 2px solid #22c55e;" />
+          <div style="text-align: left;">
+            <div id="checkin-student-name" style="font-size: 0.82rem; font-weight: 700; color: #fff;">Student Name</div>
+            <div style="font-size: 0.68rem; color: #22c55e;">Face Profile Verified</div>
+          </div>
+        </div>
+
+        <div id="checkin-registered-id-preview" class="hidden" style="display: flex; align-items: center; gap: 8px;">
+          <img id="checkin-registered-id-img" src="" alt="Registered ID" style="width: 42px; height: 28px; border-radius: 4px; object-fit: cover; border: 2px solid #38bdf8;" />
+          <div style="text-align: left;">
+            <div style="font-size: 0.82rem; font-weight: 700; color: #fff;">Student ID</div>
+            <div style="font-size: 0.68rem; color: #38bdf8;">On File</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="checkin-error" class="alert hidden" style="margin-bottom: 14px;"></div>
+
+      <!-- Step Navigation Buttons -->
+      <div style="display: flex; gap: 8px; margin-bottom: 14px; justify-content: center;">
+        <button id="tab-step-face" class="btn btn-primary btn-sm" style="flex: 1; justify-content: center; font-size: 0.82rem; padding: 8px;">
+          📸 Step 1: Capture Face
+        </button>
+        <button id="tab-step-id" class="btn btn-outline btn-sm" style="flex: 1; justify-content: center; font-size: 0.82rem; padding: 8px;">
+          🪪 Step 2: Scan ID Card
+        </button>
+      </div>
+
+      <!-- Camera Viewport Wrapper -->
+      <div class="face-capture-wrapper" style="position: relative; width: 340px; height: 255px; margin: 0 auto 16px; border-radius: 16px; overflow: hidden; background: #0c0c0c; border: 2px solid rgba(255,255,255,0.15); box-shadow: 0 0 35px rgba(0,0,0,0.8);">
+        <video id="checkin-webcam-preview" autoplay playsinline muted style="width: 100%; height: 100%; object-fit: cover;"></video>
+        <canvas id="checkin-canvas" width="340" height="255" style="display: none;"></canvas>
+
+        <!-- Face Guide (Oval) -->
+        <div id="guide-face-oval" style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 150px; height: 190px; border: 2px dashed rgba(34, 211, 165, 0.9); border-radius: 50%; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.4); pointer-events: none;"></div>
+
+        <!-- ID Card Guide (Rectangle) -->
+        <div id="guide-id-rect" class="hidden" style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 230px; height: 150px; border: 2px dashed rgba(56, 189, 248, 0.9); border-radius: 10px; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45); pointer-events: none;"></div>
+
+        <div id="face-detect-status" style="position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.8); backdrop-filter: blur(6px); padding: 4px 14px; border-radius: 999px; font-size: 0.72rem; font-weight: 600; color: #22d3ee; display: flex; align-items: center; gap: 6px;">
+          <span id="guide-dot" style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#22c55e; box-shadow:0 0 6px #22c55e;"></span>
+          <span id="guide-status-text">Align Face in Oval</span>
+        </div>
+      </div>
+
+      <!-- Captured Thumbnails Status Bar -->
+      <div style="display: flex; gap: 12px; justify-content: center; margin-bottom: 16px;">
+        <div style="display: flex; align-items: center; gap: 6px; background: rgba(0,0,0,0.4); padding: 4px 10px; border-radius: 8px; border: 1px solid var(--border);">
+          <span style="font-size: 0.75rem;">👤 Face:</span>
+          <span id="status-face-pill" style="font-size: 0.75rem; font-weight: 700; color: #f59e0b;">Pending</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 6px; background: rgba(0,0,0,0.4); padding: 4px 10px; border-radius: 8px; border: 1px solid var(--border);">
+          <span style="font-size: 0.75rem;">🪪 ID Card:</span>
+          <span id="status-id-pill" style="font-size: 0.75rem; font-weight: 700; color: #f59e0b;">Pending</span>
+        </div>
+      </div>
+
+      <!-- Action Buttons -->
+      <div style="display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 340px; margin: 0 auto;">
+        <button id="btn-snap-current" class="btn btn-outline" style="width: 100%; justify-content: center; font-size: 0.95rem; padding: 10px;">
+          📸 Snap Current Frame
+        </button>
+        <button id="btn-capture-face" class="btn btn-primary btn-lg" style="width: 100%; justify-content: center; font-size: 1rem; padding: 12px;">
+          🚀 Verify & Begin Exam
+        </button>
+        <button id="btn-cancel-checkin" class="btn btn-ghost btn-sm" style="width: 100%;">
+          ← Cancel
+        </button>
+      </div>
+
+      <p class="hint" style="margin-top: 14px; font-size: 0.72rem;">
+        🛡️ Both your face and ID card are monitored to prevent academic impersonation.
+      </p>
     </div>
   </div>
 

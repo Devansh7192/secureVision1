@@ -1,5 +1,4 @@
-// @ts-ignore
-const { app, BrowserWindow, ipcMain, shell, Menu } = require('electron');
+import { app, BrowserWindow, ipcMain, shell, Menu } from 'electron';
 import * as path from 'path';
 import { spawn, ChildProcess } from 'child_process';
 import * as net from 'net';
@@ -96,16 +95,15 @@ function sendToDaemon(message: object) {
 
 // --- Electron Window ---
 function createWindow() {
+  const isProd = process.env.NODE_ENV === 'production';
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
-    // Exam client should ideally be fullscreen in dev too for testing the experience,
-    // but at the very least we should allow it to be maximized when requested.
-    fullscreen: true,
-    kiosk: true,
-    resizable: false,
-    frame: false,
-    alwaysOnTop: process.env.NODE_ENV === 'production',
+    fullscreen: isProd,
+    kiosk: isProd,
+    resizable: true,
+    frame: !isProd,
+    alwaysOnTop: isProd,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,       // Security: isolate renderer from Node.js

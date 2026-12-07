@@ -23,10 +23,10 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 
 // src/main.ts
+var import_electron = require("electron");
 var path = __toESM(require("path"));
 var import_child_process = require("child_process");
 var net = __toESM(require("net"));
-var { app, BrowserWindow, ipcMain, shell } = require("electron");
 var mainWindow = null;
 var daemonProcess = null;
 var daemonSocket = null;
@@ -98,16 +98,15 @@ function sendToDaemon(message) {
   }
 }
 function createWindow() {
-  mainWindow = new BrowserWindow({
+  const isProd = process.env.NODE_ENV === "production";
+  mainWindow = new import_electron.BrowserWindow({
     width: 1280,
     height: 800,
-    // Exam client should ideally be fullscreen in dev too for testing the experience,
-    // but at the very least we should allow it to be maximized when requested.
-    fullscreen: true,
-    kiosk: true,
-    resizable: false,
-    frame: false,
-    alwaysOnTop: process.env.NODE_ENV === "production",
+    fullscreen: isProd,
+    kiosk: isProd,
+    resizable: true,
+    frame: !isProd,
+    alwaysOnTop: isProd,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -123,7 +122,7 @@ function createWindow() {
     }
   });
   mainWindow?.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    import_electron.shell.openExternal(url);
     return { action: "deny" };
   });
   mainWindow?.webContents.on("will-navigate", (event, url) => {
@@ -131,26 +130,57 @@ function createWindow() {
       event.preventDefault();
     }
   });
+  mainWindow?.webContents.on("before-input-event", (event, input) => {
+    const isControlOrCmd = input.control || input.meta;
+    const key = input.key.toLowerCase();
+    const blockedShortcuts = [
+      key === "f5",
+      key === "r" && isControlOrCmd,
+      key === "f12",
+      key === "i" && isControlOrCmd && input.shift,
+      key === "f11"
+    ];
+    if (blockedShortcuts.some(Boolean)) {
+      event.preventDefault();
+      console.log(`[Security] Blocked shortcut key in kiosk mode: ${input.key}`);
+    }
+  });
+  mainWindow?.on("blur", () => {
+    mainWindow?.webContents.send("daemon:event", {
+      type: "focus_loss",
+      severity: "LOW",
+      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+      payload: { source: "electron_main" }
+    });
+  });
   const indexPath = path.join(__dirname, "..", "src", "ui", "index.html");
   mainWindow?.loadFile(indexPath);
   mainWindow?.on("closed", () => {
     mainWindow = null;
   });
 }
-ipcMain.handle("daemon:start-protection", async (_event, sessionKey) => {
+import_electron.ipcMain.handle("daemon:start-protection", async (_event, sessionKey) => {
+  if (mainWindow) {
+    mainWindow.setContentProtection(true);
+    console.log("[DRM] Content protection active.");
+  }
   sendToDaemon({ command: "start_protection", sessionKey });
   return { ok: true };
 });
-ipcMain.handle("daemon:stop-protection", async () => {
+import_electron.ipcMain.handle("daemon:stop-protection", async () => {
+  if (mainWindow) {
+    mainWindow.setContentProtection(false);
+    console.log("[DRM] Content protection disabled.");
+  }
   sendToDaemon({ command: "stop_protection" });
   return { ok: true };
 });
-ipcMain.handle("daemon:get-status", async () => {
+import_electron.ipcMain.handle("daemon:get-status", async () => {
   sendToDaemon({ command: "get_status" });
   return { ok: true };
 });
-ipcMain.handle("app:get-backend-url", () => BACKEND_URL);
-ipcMain.handle("app:request-fullscreen", async () => {
+import_electron.ipcMain.handle("app:get-backend-url", () => BACKEND_URL);
+import_electron.ipcMain.handle("app:request-fullscreen", async () => {
   if (mainWindow) {
     mainWindow.maximize();
     mainWindow.setFullScreen(true);
@@ -158,13 +188,16 @@ ipcMain.handle("app:request-fullscreen", async () => {
   }
   return { ok: true };
 });
-ipcMain.handle("app:close", async () => {
-  if (daemonProcess) {
-    daemonProcess.kill();
-  }
-  app.exit(0);
+import_electron.ipcMain.handle("app:close", async () => {
+  setTimeout(() => {
+    if (daemonProcess) {
+      daemonProcess.kill();
+    }
+    import_electron.app.exit(0);
+  }, 100);
+  return { ok: true };
 });
-ipcMain.on("renderer:focus-event", (_event, data) => {
+import_electron.ipcMain.on("renderer:focus-event", (_event, data) => {
   mainWindow?.webContents.send("daemon:event", {
     type: data.type === "blur" ? "focus_loss" : "focus_regained",
     severity: "LOW",
@@ -172,21 +205,40 @@ ipcMain.on("renderer:focus-event", (_event, data) => {
     payload: data
   });
 });
-app.whenReady().then(() => {
+function createApplicationMenu() {
+  const template = [
+    {
+      label: "Edit",
+      submenu: [
+        { role: "undo" },
+        { role: "redo" },
+        { type: "separator" },
+        { role: "cut" },
+        { role: "copy" },
+        { role: "paste" },
+        { role: "selectAll" }
+      ]
+    }
+  ];
+  const menu = import_electron.Menu.buildFromTemplate(template);
+  import_electron.Menu.setApplicationMenu(menu);
+}
+import_electron.app.whenReady().then(() => {
   if (process.env.NODE_ENV !== "production") {
-    app.commandLine.appendSwitch("disable-features", "OutOfBlinkCors");
+    import_electron.app.commandLine.appendSwitch("disable-features", "OutOfBlinkCors");
   }
   createWindow();
+  createApplicationMenu();
   launchDaemon();
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  import_electron.app.on("activate", () => {
+    if (import_electron.BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
-app.on("window-all-closed", () => {
+import_electron.app.on("window-all-closed", () => {
   sendToDaemon({ command: "stop_protection" });
   daemonProcess?.kill();
-  if (process.platform !== "darwin") app.quit();
+  if (process.platform !== "darwin") import_electron.app.quit();
 });
-if (!app.requestSingleInstanceLock()) {
-  app.quit();
+if (!import_electron.app.requestSingleInstanceLock()) {
+  import_electron.app.quit();
 }

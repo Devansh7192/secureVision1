@@ -4,9 +4,9 @@
   "description": "secureVision Platform — Secure Student Exam Client",
   "main": "dist/main.js",
   "scripts": {
-    "dev": "npm run build && electron dist/main.js --no-sandbox",
+    "dev": "npm run build && env -u ELECTRON_RUN_AS_NODE electron dist/main.js --no-sandbox",
     "build": "esbuild src/main.ts --bundle --platform=node --external:electron --outfile=dist/main.js && esbuild src/preload.ts --bundle --platform=node --external:electron --outfile=dist/preload.js",
-    "start": "electron dist/main.js --no-sandbox",
+    "start": "env -u ELECTRON_RUN_AS_NODE electron dist/main.js --no-sandbox",
     "package": "electron-builder"
   },
   "dependencies": {

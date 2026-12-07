@@ -73,6 +73,41 @@ const RULES: Array<{
     confidence: 1.0,
     match: (e) => e.type === 'daemon_tamper',
   },
+  {
+    id: 'FACE_MISMATCH',
+    name: 'Face mismatch: Examinee does not match check-in identity',
+    severity: 'HIGH',
+    confidence: 0.95,
+    match: (e) => e.type === 'face_mismatch',
+  },
+  {
+    id: 'MULTIPLE_FACES',
+    name: 'Multiple faces detected in camera feed',
+    severity: 'HIGH',
+    confidence: 0.90,
+    match: (e) => e.type === 'multiple_faces_detected',
+  },
+  {
+    id: 'NO_FACE_DETECTED',
+    name: 'Examinee face not detected in frame',
+    severity: 'MEDIUM',
+    confidence: 0.85,
+    match: (e) => e.type === 'no_face_detected',
+  },
+  {
+    id: 'ID_MISMATCH',
+    name: 'Student ID mismatch: Presented ID card does not match registered profile',
+    severity: 'HIGH',
+    confidence: 0.95,
+    match: (e) => e.type === 'id_mismatch',
+  },
+  {
+    id: 'NO_ID_DETECTED',
+    name: 'Missing ID card: No valid student ID card presented during check-in',
+    severity: 'MEDIUM',
+    confidence: 0.85,
+    match: (e) => e.type === 'no_id_detected',
+  },
 ];
 
 const BLACKLISTED_PROCESSES = [
@@ -99,13 +134,17 @@ const BLACKLISTED_PROCESSES = [
 ];
 
 class DetectionEngine {
+  async processEvent(sessionId: string, event: TelemetryEvent) {
+    for (const rule of RULES) {
+      if (rule.match(event)) {
+        await this.createFlag(sessionId, rule, event);
+      }
+    }
+  }
+
   async processBatch(sessionId: string, events: TelemetryEvent[]) {
     for (const event of events) {
-      for (const rule of RULES) {
-        if (rule.match(event)) {
-          await this.createFlag(sessionId, rule, event);
-        }
-      }
+      await this.processEvent(sessionId, event);
     }
   }
 
@@ -114,20 +153,21 @@ class DetectionEngine {
     rule: (typeof RULES)[number],
     event: TelemetryEvent
   ) {
-    let notes = rule.name;
+    let notes = (event.payload?.reason as string) || rule.name;
     if (rule.id === 'BLACKLISTED_PROCESS' && event.payload?.process) {
       notes = `Blacklisted process: ${event.payload.process}`;
     }
 
-    // Deduplication check: prevent triplicated identical flags within 3 seconds of each other
-    // For BLACKLISTED_PROCESS, we deduplicate per specific process name (in the notes field)
+    // Deduplication check:
+    // For face mismatch and video events, deduplicate over 10 seconds; for others 3 seconds
+    const dedupWindow = ['FACE_MISMATCH', 'MULTIPLE_FACES', 'NO_FACE_DETECTED'].includes(rule.id) ? 10000 : 3000;
     const recentFlag = await prisma.flag.findFirst({
       where: {
         sessionId,
         ruleId: rule.id,
         notes: rule.id === 'BLACKLISTED_PROCESS' ? notes : undefined,
         createdAt: {
-          gte: new Date(Date.now() - 3000), // last 3 seconds
+          gte: new Date(Date.now() - dedupWindow),
         },
       },
     });
@@ -168,6 +208,7 @@ class DetectionEngine {
         .emit('session:flag', {
           sessionId,
           flag: {
+            id: flag.id,
             ruleId: rule.id,
             severity: rule.severity,
             confidence: rule.confidence,

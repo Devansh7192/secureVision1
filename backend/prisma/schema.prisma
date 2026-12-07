@@ -22,6 +22,8 @@ model User {
   name      String
   email     String   @unique
   role      String   @default("STUDENT")
+  facePhoto   String?  @map("face_photo") // Base64 or image URL of registered face
+  idCardPhoto String?  @map("id_card_photo") // Base64 or image URL of registered student ID card
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
@@ -61,6 +63,10 @@ model Session {
   endedAt           DateTime? @map("ended_at")
   status            String    @default("PENDING")
   daemonAttestation String?   @map("daemon_attestation")
+  baselinePhoto     String?   @map("baseline_photo") // Base64 snapshot taken during login / check-in
+  faceMatchStatus   String?   @default("VERIFIED") @map("face_match_status") // VERIFIED | MISMATCH | NO_FACE | MULTIPLE_FACES
+  idCardPhoto       String?   @map("id_card_photo") // Base64 snapshot of ID card taken during check-in
+  idMatchStatus     String?   @default("VERIFIED") @map("id_match_status") // VERIFIED | MISMATCH | NO_ID | PENDING
   classroomId       String?   @map("classroom_id")
   createdAt         DateTime  @default(now()) @map("created_at")
 

@@ -4,6 +4,7 @@ import { requireAuth, AuthRequest } from '../middleware/auth';
 import jwt from 'jsonwebtoken';
 import { v4 as uuidv4 } from 'uuid';
 import { getSocketIO } from '../socket/server';
+import { faceAuthService } from '../services/faceAuthService';
 
 const router = Router();
 
@@ -74,6 +75,13 @@ router.get('/my-sessions', requireAuth, async (req: AuthRequest, res: Response) 
 
 // POST /api/sessions/generate-code — generate unique exam code for a student
 router.post('/generate-code', requireAuth, async (req: AuthRequest, res: Response) => {
+  if (req.user?.role !== 'STUDENT') {
+    res.status(403).json({
+      error: 'Only Student accounts can generate an exam code. Please sign in with a Student account.',
+    });
+    return;
+  }
+
   const { examId, classroomId } = req.body;
   if (!examId) {
     res.status(400).json({ error: 'examId is required' });
@@ -167,6 +175,11 @@ router.post('/validate-code', async (req: Request, res: Response) => {
       return;
     }
 
+    // Save baseline photo if supplied during validation/login
+    if (req.body.baselinePhoto) {
+      await faceAuthService.saveBaselinePhoto(session.id, req.body.baselinePhoto, session.user.id);
+    }
+
     const token = jwt.sign(
       { id: session.user.id, email: session.user.email, role: session.user.role },
       process.env.JWT_SECRET!,
@@ -188,6 +201,8 @@ router.post('/validate-code', async (req: Request, res: Response) => {
       }),
     };
 
+    const reloaded = await prisma.session.findUnique({ where: { id: session.id } });
+
     res.json({
       token,
       user: {
@@ -195,15 +210,178 @@ router.post('/validate-code', async (req: Request, res: Response) => {
         name: session.user.name,
         email: session.user.email,
         role: session.user.role,
+        facePhoto: session.user.facePhoto,
+        idCardPhoto: session.user.idCardPhoto,
       },
       sessionId: session.id,
       sessionToken: session.sessionToken,
       duration: session.exam.duration,
       examConfig: safeConfig,
+      baselinePhoto: reloaded?.baselinePhoto || null,
+      faceMatchStatus: reloaded?.faceMatchStatus || 'VERIFIED',
+      idCardPhoto: reloaded?.idCardPhoto || null,
+      registeredIdCard: session.user.idCardPhoto || null,
+      idMatchStatus: reloaded?.idMatchStatus || 'VERIFIED',
     });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Error validating access code' });
+  }
+});
+
+// POST /api/sessions/:id/checkin-face — store/verify baseline biometric face photo
+router.post('/:id/checkin-face', async (req: Request, res: Response) => {
+  const photo = req.body.photo || req.body.facePhoto;
+  const userId = req.body.userId || (req as any).user?.id;
+  if (!photo) {
+    res.status(400).json({ error: 'photo is required' });
+    return;
+  }
+
+  try {
+    const result: any = await faceAuthService.saveBaselinePhoto(req.params.id, photo, userId);
+    if (!result) {
+      res.status(404).json({ error: 'Session not found' });
+      return;
+    }
+
+    const matched = result.matchStatus === 'VERIFIED';
+    res.json({
+      success: true,
+      matched,
+      matchStatus: result.matchStatus,
+      confidence: result.verificationResult?.confidence ?? 1.0,
+      message: matched
+        ? 'Identity verified successfully against registered profile'
+        : 'Warning: Face does not match registered student photo. This mismatch has been flagged to your instructor.',
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error saving baseline face photo' });
+  }
+});
+
+// POST /api/sessions/:id/simulate-face-mismatch — test trigger for mismatch flag demonstration
+router.post('/:id/simulate-face-mismatch', async (req: Request, res: Response) => {
+  try {
+    const session = await prisma.session.findUnique({
+      where: { id: req.params.id },
+      include: { exam: true },
+    });
+    if (!session) {
+      res.status(404).json({ error: 'Session not found' });
+      return;
+    }
+
+    await prisma.session.update({
+      where: { id: req.params.id },
+      data: { faceMatchStatus: 'MISMATCH' },
+    });
+
+    const { detectionEngine } = await import('../services/detectionEngine');
+    await detectionEngine.processEvent(session.id, {
+      type: 'face_mismatch',
+      severity: 'HIGH',
+      timestamp: new Date().toISOString(),
+      payload: {
+        reason: 'Simulated Face Mismatch: Unrecognized person detected taking exam',
+        confidence: 0.96,
+      },
+    });
+
+    const io = getSocketIO();
+    if (io) {
+      io.of('/exam').to(`professor:${session.examId}`).emit('session:face-status', {
+        sessionId: session.id,
+        status: 'MISMATCH',
+        confidence: 0.96,
+        reason: 'Simulated Face Mismatch: Unrecognized person detected taking exam',
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    res.json({ success: true, message: 'Simulated face mismatch flagged to proctor' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error simulating face mismatch' });
+  }
+});
+
+// POST /api/sessions/:id/checkin-id-card — store/verify student ID card photo
+router.post('/:id/checkin-id-card', async (req: Request, res: Response) => {
+  const photo = req.body.photo || req.body.idCardPhoto;
+  const userId = req.body.userId || (req as any).user?.id;
+  if (!photo) {
+    res.status(400).json({ error: 'photo is required' });
+    return;
+  }
+
+  try {
+    const result: any = await faceAuthService.saveIdCardPhoto(req.params.id, photo, userId);
+    if (!result) {
+      res.status(404).json({ error: 'Session not found' });
+      return;
+    }
+
+    const matched = result.matchStatus === 'VERIFIED';
+    res.json({
+      success: true,
+      matched,
+      matchStatus: result.matchStatus,
+      confidence: result.verificationResult?.confidence ?? 1.0,
+      message: matched
+        ? 'Student ID verified successfully against institutional records'
+        : 'Warning: Presented ID card does not match registered student profile. This has been flagged to your instructor.',
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error saving student ID card photo' });
+  }
+});
+
+// POST /api/sessions/:id/simulate-id-mismatch — test trigger for ID mismatch flag demonstration
+router.post('/:id/simulate-id-mismatch', async (req: Request, res: Response) => {
+  try {
+    const session = await prisma.session.findUnique({
+      where: { id: req.params.id },
+      include: { exam: true },
+    });
+    if (!session) {
+      res.status(404).json({ error: 'Session not found' });
+      return;
+    }
+
+    await prisma.session.update({
+      where: { id: req.params.id },
+      data: { idMatchStatus: 'MISMATCH' },
+    });
+
+    const { detectionEngine } = await import('../services/detectionEngine');
+    await detectionEngine.processEvent(session.id, {
+      type: 'id_mismatch',
+      severity: 'HIGH',
+      timestamp: new Date().toISOString(),
+      payload: {
+        reason: 'Simulated ID Card Mismatch: Fraudulent or unverified student ID presented',
+        confidence: 0.95,
+      },
+    });
+
+    const io = getSocketIO();
+    if (io) {
+      io.of('/exam').to(`professor:${session.examId}`).emit('session:id-status', {
+        sessionId: session.id,
+        status: 'MISMATCH',
+        confidence: 0.95,
+        reason: 'Simulated ID Card Mismatch: Fraudulent or unverified student ID presented',
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    res.json({ success: true, message: 'Simulated student ID mismatch flagged to proctor' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error simulating student ID mismatch' });
   }
 });
 
@@ -213,10 +391,13 @@ router.get('/:id', requireAuth, async (req: AuthRequest, res: Response) => {
     where: { id: req.params.id },
     include: {
       exam: true,
-      user: { select: { name: true, email: true } },
+      user: { select: { id: true, name: true, email: true, facePhoto: true, idCardPhoto: true } },
       events: {
         where: { type: 'exam_submitted' },
         take: 1,
+      },
+      flags: {
+        orderBy: { createdAt: 'desc' },
       },
       _count: { select: { events: true, flags: true } },
     },

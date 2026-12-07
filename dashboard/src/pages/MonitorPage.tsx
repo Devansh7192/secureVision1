@@ -14,6 +14,18 @@ interface StudentEntry {
   platform?: string;
   score?: number;
   maxPoints?: number;
+  webcamImage?: string;
+  micVolume?: number;
+  baselinePhoto?: string;
+  registeredPhoto?: string;
+  faceMatchStatus?: string;
+  faceConfidence?: number;
+  faceReason?: string;
+  idCardPhoto?: string;
+  registeredIdCard?: string;
+  idMatchStatus?: string;
+  idConfidence?: number;
+  idReason?: string;
 }
 
 interface Flag {
@@ -67,10 +79,11 @@ export default function MonitorPage() {
   const [students, setStudents] = useState<Record<string, StudentEntry>>({});
   const [flags, setFlags] = useState<Flag[]>([]);
   const [connected, setConnected] = useState(false);
+  const [selectedCompareStudent, setSelectedCompareStudent] = useState<StudentEntry | null>(null);
   const socketRef = useRef<Socket | null>(null);
 
   useEffect(() => {
-    const token = localStorage.getItem('token');
+    const token = sessionStorage.getItem('token');
     const socket = io('/exam', {
       path: '/ws',
       auth: { token },
@@ -111,8 +124,17 @@ export default function MonitorPage() {
         });
 
         if (derivedStatus === 'active') {
-          const hasHigh = (s.events || []).some((e: any) => e.severity === 'HIGH');
-          const hasMed = (s.events || []).some((e: any) => e.severity === 'MEDIUM');
+          const hasHigh =
+            (s.events || []).some((e: any) => e.severity === 'HIGH') ||
+            (s.flags || []).some((f: any) => f.severity === 'HIGH') ||
+            s.faceMatchStatus === 'MISMATCH' ||
+            s.faceMatchStatus === 'MULTIPLE_FACES' ||
+            s.idMatchStatus === 'MISMATCH';
+          const hasMed =
+            (s.events || []).some((e: any) => e.severity === 'MEDIUM') ||
+            (s.flags || []).some((f: any) => f.severity === 'MEDIUM') ||
+            s.faceMatchStatus === 'NO_FACE' ||
+            s.idMatchStatus === 'NO_ID';
           if (hasHigh) derivedStatus = 'flagged';
           else if (hasMed) derivedStatus = 'warning';
         }
@@ -128,6 +150,12 @@ export default function MonitorPage() {
           platform,
           score,
           maxPoints,
+          baselinePhoto: s.baselinePhoto,
+          registeredPhoto: s.registeredPhoto ?? s.user?.facePhoto ?? null,
+          faceMatchStatus: s.faceMatchStatus || 'VERIFIED',
+          idCardPhoto: s.idCardPhoto,
+          registeredIdCard: s.registeredIdCard ?? s.user?.idCardPhoto ?? null,
+          idMatchStatus: s.idMatchStatus || 'VERIFIED',
         };
       });
 
@@ -141,17 +169,102 @@ export default function MonitorPage() {
       }
     });
 
-    socket.on('student:entered', (data: { sessionId: string; studentId: string; studentEmail: string }) => {
+    socket.on('student:entered', (data: any) => {
+      const incomingFlags: Flag[] = Array.isArray(data.flags) ? data.flags : [];
+      const hasHigh =
+        data.faceMatchStatus === 'MISMATCH' ||
+        data.faceMatchStatus === 'MULTIPLE_FACES' ||
+        data.idMatchStatus === 'MISMATCH' ||
+        incomingFlags.some((f) => f.severity === 'HIGH');
+      const hasMed =
+        data.faceMatchStatus === 'NO_FACE' ||
+        data.idMatchStatus === 'NO_ID' ||
+        incomingFlags.some((f) => f.severity === 'MEDIUM');
+
       setStudents((prev) => ({
         ...prev,
         [data.sessionId]: {
           ...data,
           joinedAt: new Date().toISOString(),
-          status: 'active',
+          status: hasHigh ? 'flagged' : hasMed ? 'warning' : 'active',
           recentEvents: [],
-          flagCount: 0,
+          flagCount: incomingFlags.length,
+          baselinePhoto: data.baselinePhoto,
+          registeredPhoto: data.registeredPhoto ?? null,
+          faceMatchStatus: data.faceMatchStatus || 'VERIFIED',
+          idCardPhoto: data.idCardPhoto,
+          registeredIdCard: data.registeredIdCard ?? null,
+          idMatchStatus: data.idMatchStatus || 'VERIFIED',
         },
       }));
+
+      if (incomingFlags.length > 0) {
+        setFlags((prev) => {
+          const map = new Map();
+          [...incomingFlags.map((f) => ({ ...f, sessionId: data.sessionId })), ...prev].forEach((f) =>
+            map.set(f.id || f.sessionId + f.ruleId + (f.timestamp || f.createdAt || ''), f)
+          );
+          return Array.from(map.values()).sort(
+            (a, b) => new Date(b.timestamp || b.createdAt).getTime() - new Date(a.timestamp || a.createdAt).getTime()
+          );
+        });
+      }
+    });
+
+    socket.on('session:face-status', (data: {
+      sessionId: string;
+      status: string;
+      confidence: number;
+      reason: string;
+      baselinePhoto?: string;
+      registeredPhoto?: string;
+      liveFrame?: string;
+    }) => {
+      setStudents((prev) => {
+        const s = prev[data.sessionId];
+        if (!s) return prev;
+        const isProblem = data.status === 'MISMATCH' || data.status === 'MULTIPLE_FACES';
+        return {
+          ...prev,
+          [data.sessionId]: {
+            ...s,
+            faceMatchStatus: data.status,
+            faceConfidence: data.confidence,
+            faceReason: data.reason,
+            baselinePhoto: data.baselinePhoto || s.baselinePhoto,
+            registeredPhoto: data.registeredPhoto || s.registeredPhoto,
+            webcamImage: data.liveFrame || s.webcamImage,
+            status: isProblem && s.status !== 'completed' ? 'flagged' : s.status,
+          },
+        };
+      });
+    });
+
+    socket.on('session:id-status', (data: {
+      sessionId: string;
+      status: string;
+      confidence: number;
+      reason: string;
+      idCardPhoto?: string;
+      registeredIdCard?: string;
+    }) => {
+      setStudents((prev) => {
+        const s = prev[data.sessionId];
+        if (!s) return prev;
+        const isProblem = data.status === 'MISMATCH' || data.status === 'NO_ID';
+        return {
+          ...prev,
+          [data.sessionId]: {
+            ...s,
+            idMatchStatus: data.status,
+            idConfidence: data.confidence,
+            idReason: data.reason,
+            idCardPhoto: data.idCardPhoto || s.idCardPhoto,
+            registeredIdCard: data.registeredIdCard || s.registeredIdCard,
+            status: isProblem && s.status !== 'completed' ? 'flagged' : s.status,
+          },
+        };
+      });
     });
 
     socket.on('telemetry:event', ({ sessionId, event }: { sessionId: string; event: { type: string; severity: string; timestamp: string, payload?: any } }) => {
@@ -236,7 +349,14 @@ export default function MonitorPage() {
     });
 
     socket.on('session:flag', ({ sessionId, flag }: { sessionId: string; flag: Flag }) => {
-      setFlags((prev) => [{ ...flag, sessionId, timestamp: flag.timestamp || new Date().toISOString() }, ...prev]);
+      setFlags((prev) => {
+        const nextFlag = { ...flag, sessionId, timestamp: flag.timestamp || new Date().toISOString() };
+        const map = new Map();
+        [nextFlag, ...prev].forEach((f) =>
+          map.set(f.id || f.sessionId + f.ruleId + (f.timestamp || f.createdAt || ''), f)
+        );
+        return Array.from(map.values());
+      });
       setStudents((prev) => {
         const s = prev[sessionId];
         if (!s) return prev;
@@ -472,6 +592,101 @@ export default function MonitorPage() {
                   );
                 })()}
 
+                {/* Biometric Face Verification Status */}
+                {(() => {
+                  const hadFaceViolation = flags.some(
+                    (f) => f.sessionId === s.sessionId && (f.ruleId === 'FACE_MISMATCH' || f.ruleId === 'MULTIPLE_FACES')
+                  );
+                  const isCurrentProblem = s.faceMatchStatus === 'MISMATCH' || s.faceMatchStatus === 'MULTIPLE_FACES';
+                  const isWarn = s.faceMatchStatus === 'NO_FACE' || (!isCurrentProblem && hadFaceViolation);
+                  const bg = isCurrentProblem
+                    ? 'rgba(239, 68, 68, 0.12)'
+                    : isWarn
+                    ? 'rgba(245, 158, 11, 0.12)'
+                    : 'rgba(34, 211, 165, 0.08)';
+                  const border = isCurrentProblem
+                    ? 'rgba(239, 68, 68, 0.4)'
+                    : isWarn
+                    ? 'rgba(245, 158, 11, 0.4)'
+                    : 'rgba(34, 211, 165, 0.25)';
+                  const color = isCurrentProblem ? 'var(--red)' : isWarn ? 'var(--yellow)' : 'var(--green)';
+                  const icon =
+                    s.faceMatchStatus === 'MISMATCH'
+                      ? '🚨'
+                      : s.faceMatchStatus === 'MULTIPLE_FACES'
+                      ? '👥'
+                      : s.faceMatchStatus === 'NO_FACE'
+                      ? '⚠️'
+                      : hadFaceViolation
+                      ? '🚨'
+                      : '🛡️';
+                  const label =
+                    s.faceMatchStatus === 'MISMATCH'
+                      ? 'FACE MISMATCH'
+                      : s.faceMatchStatus === 'MULTIPLE_FACES'
+                      ? 'MULTIPLE FACES'
+                      : s.faceMatchStatus === 'NO_FACE'
+                      ? 'NO FACE DETECTED'
+                      : hadFaceViolation
+                      ? 'FACE FLAGGED (LIVE OK)'
+                      : 'Face ID: Verified';
+
+                  return (
+                    <div style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      marginBottom: 8,
+                      padding: '7px 10px',
+                      background: bg,
+                      borderRadius: 6,
+                      border: `1px solid ${border}`
+                    }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span style={{ fontSize: '0.9rem' }}>{icon}</span>
+                        <span style={{ fontSize: '0.74rem', fontWeight: 700, color }}>{label}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        style={{ fontSize: '0.68rem', padding: '2px 8px', height: '22px' }}
+                        onClick={() => setSelectedCompareStudent(s)}
+                        title="Audit student identity, face and ID card"
+                      >
+                        🔍 Audit Face & ID
+                      </button>
+                    </div>
+                  );
+                })()}
+
+                {/* Student ID Card Verification Status */}
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginBottom: 12,
+                  padding: '7px 10px',
+                  background: s.idMatchStatus === 'MISMATCH' ? 'rgba(239, 68, 68, 0.12)' : s.idMatchStatus === 'NO_ID' ? 'rgba(245, 158, 11, 0.12)' : 'rgba(56, 189, 248, 0.08)',
+                  borderRadius: 6,
+                  border: `1px solid ${s.idMatchStatus === 'MISMATCH' ? 'rgba(239, 68, 68, 0.4)' : s.idMatchStatus === 'NO_ID' ? 'rgba(245, 158, 11, 0.4)' : 'rgba(56, 189, 248, 0.25)'}`
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span style={{ fontSize: '0.9rem' }}>
+                      {s.idMatchStatus === 'MISMATCH' ? '🚨' : s.idMatchStatus === 'NO_ID' ? '⚠️' : '🪪'}
+                    </span>
+                    <span style={{
+                      fontSize: '0.74rem',
+                      fontWeight: 700,
+                      color: s.idMatchStatus === 'MISMATCH' ? 'var(--red)' : s.idMatchStatus === 'NO_ID' ? 'var(--yellow)' : '#38bdf8'
+                    }}>
+                      {s.idMatchStatus === 'MISMATCH' ? 'ID CARD MISMATCH' : s.idMatchStatus === 'NO_ID' ? 'NO ID CARD' : 'Student ID: Verified'}
+                    </span>
+                  </div>
+                  <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                    {s.idCardPhoto ? 'Captured' : 'On File'}
+                  </span>
+                </div>
+
                 {/* Audio volume level */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, padding: '6px 10px', background: 'rgba(255,255,255,0.03)', borderRadius: 6, border: '1px solid var(--border)' }}>
                   <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 4 }}>🎙️ Volume:</span>
@@ -603,6 +818,272 @@ export default function MonitorPage() {
           </div>
         )}
       </div>
+
+      {/* Side-by-Side Face & ID Card Biometric Comparison Modal */}
+      {selectedCompareStudent && (
+        <div className="modal-overlay" onClick={() => setSelectedCompareStudent(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '800px', width: '100%', maxHeight: '90vh', overflowY: 'auto' }}>
+            <div className="modal-header">
+              <div>
+                <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  Biometric & ID Card Audit
+                </span>
+                <h3 className="modal-title" style={{ marginTop: '2px', fontSize: '1.25rem' }}>
+                  👤 Examinee: {selectedCompareStudent.studentEmail}
+                </h3>
+              </div>
+              <button className="modal-close" onClick={() => setSelectedCompareStudent(null)}>×</button>
+            </div>
+
+            {/* Section 1: Face Biometrics (Registered vs Check-In vs Real-Time) */}
+            <div style={{ marginTop: '16px', marginBottom: '8px', fontSize: '0.85rem', fontWeight: 700, color: '#e2e8f0', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span>📸</span> Biometric Facial Verification
+            </div>
+
+            <div style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(3, 1fr)',
+              gap: '14px',
+              marginBottom: '12px'
+            }}>
+              {/* Registered Signup Profile Photo */}
+              <div style={{ background: '#111', borderRadius: '8px', padding: '12px', border: '1px solid rgba(255,255,255,0.08)' }}>
+                <div style={{ fontSize: '0.8rem', fontWeight: 700, color: '#38bdf8', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  🎓 Registered Signup Photo
+                </div>
+                <div style={{ width: '100%', height: '160px', background: '#0a0a0a', borderRadius: '6px', overflow: 'hidden', border: '1px solid rgba(255,255,255,0.05)' }}>
+                  {selectedCompareStudent.registeredPhoto ? (
+                    <img
+                      src={selectedCompareStudent.registeredPhoto}
+                      alt="Registered Student Profile"
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    />
+                  ) : (
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-muted)', fontSize: '0.8rem', textAlign: 'center', padding: '12px' }}>
+                      No registered signup photo on file
+                    </div>
+                  )}
+                </div>
+                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '8px' }}>
+                  Ground-truth identity from registration
+                </div>
+              </div>
+
+              {/* Baseline Check-in Photo */}
+              <div style={{ background: '#111', borderRadius: '8px', padding: '12px', border: '1px solid var(--border)' }}>
+                <div style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--green)', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  📸 Exam Check-In Photo
+                </div>
+                <div style={{ width: '100%', height: '160px', background: '#0a0a0a', borderRadius: '6px', overflow: 'hidden', border: '1px solid rgba(255,255,255,0.05)' }}>
+                  {selectedCompareStudent.baselinePhoto ? (
+                    <img
+                      src={selectedCompareStudent.baselinePhoto}
+                      alt="Baseline Identity Check-In"
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    />
+                  ) : (
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-muted)', fontSize: '0.8rem', textAlign: 'center', padding: '12px' }}>
+                      No check-in photo on file
+                    </div>
+                  )}
+                </div>
+                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '8px' }}>
+                  Captured at: {new Date(selectedCompareStudent.joinedAt).toLocaleTimeString()}
+                </div>
+              </div>
+
+              {/* Latest Live Exam Feed */}
+              <div style={{ background: '#111', borderRadius: '8px', padding: '12px', border: '1px solid var(--border)' }}>
+                <div style={{ fontSize: '0.8rem', fontWeight: 700, color: selectedCompareStudent.faceMatchStatus === 'MISMATCH' ? 'var(--red)' : 'var(--accent)', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  📹 Real-Time Live Feed
+                </div>
+                <div style={{ width: '100%', height: '160px', background: '#0a0a0a', borderRadius: '6px', overflow: 'hidden', border: '1px solid rgba(255,255,255,0.05)' }}>
+                  {selectedCompareStudent.webcamImage ? (
+                    <img
+                      src={selectedCompareStudent.webcamImage}
+                      alt="Live Camera Snapshot"
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    />
+                  ) : (
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-muted)', fontSize: '0.8rem' }}>
+                      Waiting for webcam feed...
+                    </div>
+                  )}
+                </div>
+                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '8px' }}>
+                  Biometric Status: <b style={{ color: selectedCompareStudent.faceMatchStatus === 'MISMATCH' ? 'var(--red)' : 'var(--green)' }}>{selectedCompareStudent.faceMatchStatus || 'VERIFIED'}</b>
+                </div>
+              </div>
+            </div>
+
+            {/* Face analysis details banner */}
+            {(() => {
+              const sessionFaceFlags = flags.filter(
+                (f) => f.sessionId === selectedCompareStudent.sessionId && (f.ruleId === 'FACE_MISMATCH' || f.ruleId === 'MULTIPLE_FACES')
+              );
+              const isCurrentMismatch = selectedCompareStudent.faceMatchStatus === 'MISMATCH';
+              const hadHistoricalMismatch = sessionFaceFlags.length > 0;
+              const isAlert = isCurrentMismatch || hadHistoricalMismatch;
+              return (
+                <div style={{
+                  padding: '10px 14px',
+                  borderRadius: '8px',
+                  marginBottom: '20px',
+                  background: isAlert ? 'rgba(239, 68, 68, 0.08)' : 'rgba(34, 211, 165, 0.06)',
+                  border: `1px solid ${isAlert ? 'rgba(239, 68, 68, 0.3)' : 'rgba(34, 211, 165, 0.2)'}`,
+                  fontSize: '0.82rem'
+                }}>
+                  <div style={{ fontWeight: 700, color: isAlert ? 'var(--red)' : 'var(--green)', marginBottom: '2px' }}>
+                    {isCurrentMismatch
+                      ? '🚨 Impersonation Discrepancy Detected'
+                      : hadHistoricalMismatch
+                      ? `🚨 Past Face Impersonation Flagged (${sessionFaceFlags.length}x) — Live Feed Now Matches`
+                      : '✓ Examinee Face Match Confirmed'}
+                  </div>
+                  <div style={{ color: 'var(--text-secondary)', fontSize: '0.78rem' }}>
+                    {!isCurrentMismatch && hadHistoricalMismatch
+                      ? sessionFaceFlags[0]?.name || 'A different person was detected at check-in or earlier in this session.'
+                      : selectedCompareStudent.faceReason || (isCurrentMismatch
+                        ? 'Examinee in camera does not match the registered baseline check-in identity.'
+                        : 'Examinee identity matches the registered photo with high confidence.')}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Section 2: Student ID Card Verification */}
+            <div style={{ marginBottom: '8px', fontSize: '0.85rem', fontWeight: 700, color: '#e2e8f0', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span>🪪</span> Institutional Student ID Card Audit
+            </div>
+
+            <div style={{
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: '14px',
+              marginBottom: '12px'
+            }}>
+              {/* Registered ID Card */}
+              <div style={{ background: '#111', borderRadius: '8px', padding: '12px', border: '1px solid rgba(255,255,255,0.08)' }}>
+                <div style={{ fontSize: '0.8rem', fontWeight: 700, color: '#38bdf8', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  📋 Registered ID Card (On Record)
+                </div>
+                <div style={{ width: '100%', height: '160px', background: '#0a0a0a', borderRadius: '6px', overflow: 'hidden', border: '1px solid rgba(255,255,255,0.05)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  {selectedCompareStudent.registeredIdCard ? (
+                    <img
+                      src={selectedCompareStudent.registeredIdCard}
+                      alt="Registered ID Card"
+                      style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                    />
+                  ) : (
+                    <div style={{ color: 'var(--text-muted)', fontSize: '0.78rem', textAlign: 'center', padding: '12px' }}>
+                      No registered ID card on file
+                    </div>
+                  )}
+                </div>
+                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '8px' }}>
+                  Institutional student credential provided during registration
+                </div>
+              </div>
+
+              {/* Presented ID Card at Check-in */}
+              <div style={{ background: '#111', borderRadius: '8px', padding: '12px', border: '1px solid var(--border)' }}>
+                <div style={{ fontSize: '0.8rem', fontWeight: 700, color: selectedCompareStudent.idMatchStatus === 'MISMATCH' ? 'var(--red)' : '#34d399', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  🪪 Exam Check-In ID Card Scan
+                </div>
+                <div style={{ width: '100%', height: '160px', background: '#0a0a0a', borderRadius: '6px', overflow: 'hidden', border: '1px solid rgba(255,255,255,0.05)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  {selectedCompareStudent.idCardPhoto ? (
+                    <img
+                      src={selectedCompareStudent.idCardPhoto}
+                      alt="Check-in ID Card"
+                      style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                    />
+                  ) : (
+                    <div style={{ color: 'var(--text-muted)', fontSize: '0.78rem', textAlign: 'center', padding: '12px' }}>
+                      No ID card scanned during check-in
+                    </div>
+                  )}
+                </div>
+                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '8px' }}>
+                  Scanned live by examinee prior to exam start
+                </div>
+              </div>
+            </div>
+
+            {/* ID Card analysis details banner */}
+            <div style={{
+              padding: '10px 14px',
+              borderRadius: '8px',
+              marginBottom: '20px',
+              background: selectedCompareStudent.idMatchStatus === 'MISMATCH'
+                ? 'rgba(239, 68, 68, 0.08)'
+                : selectedCompareStudent.idMatchStatus === 'NOT_DETECTED'
+                ? 'rgba(245, 158, 11, 0.08)'
+                : 'rgba(56, 189, 248, 0.08)',
+              border: `1px solid ${
+                selectedCompareStudent.idMatchStatus === 'MISMATCH'
+                  ? 'rgba(239, 68, 68, 0.3)'
+                  : selectedCompareStudent.idMatchStatus === 'NOT_DETECTED'
+                  ? 'rgba(245, 158, 11, 0.3)'
+                  : 'rgba(56, 189, 248, 0.25)'
+              }`,
+              fontSize: '0.82rem'
+            }}>
+              <div style={{
+                fontWeight: 700,
+                color: selectedCompareStudent.idMatchStatus === 'MISMATCH'
+                  ? 'var(--red)'
+                  : selectedCompareStudent.idMatchStatus === 'NOT_DETECTED'
+                  ? '#f59e0b'
+                  : '#38bdf8',
+                marginBottom: '2px'
+              }}>
+                {selectedCompareStudent.idMatchStatus === 'MISMATCH'
+                  ? '🚨 ID Card Discrepancy Flagged'
+                  : selectedCompareStudent.idMatchStatus === 'NOT_DETECTED'
+                  ? '⚠️ No ID Card Presented'
+                  : '✓ Student ID Card Verified'}
+              </div>
+              <div style={{ color: 'var(--text-secondary)', fontSize: '0.78rem' }}>
+                {selectedCompareStudent.idReason || (selectedCompareStudent.idMatchStatus === 'MISMATCH'
+                  ? 'The ID card presented during check-in does not match the registered institution credentials.'
+                  : selectedCompareStudent.idMatchStatus === 'NOT_DETECTED'
+                  ? 'No valid ID card was captured at check-in.'
+                  : 'Student ID card matched against registration records with high confidence.')}
+              </div>
+            </div>
+
+            {/* Action buttons */}
+            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+              <button
+                className="btn btn-outline btn-sm"
+                onClick={() => {
+                  sendCommand(selectedCompareStudent.sessionId, 'WARN');
+                  alert('Proctor warning dispatched to examinee window.');
+                }}
+              >
+                ⚠️ Send Warning to Student
+              </button>
+              <button
+                className="btn btn-danger btn-sm"
+                onClick={() => {
+                  if (confirm('Force submit and terminate this student’s exam session?')) {
+                    sendCommand(selectedCompareStudent.sessionId, 'FORCE_SUBMIT');
+                    setSelectedCompareStudent(null);
+                  }
+                }}
+              >
+                🛑 Force Terminate Exam
+              </button>
+              <button
+                className="btn btn-primary btn-sm"
+                onClick={() => setSelectedCompareStudent(null)}
+              >
+                Close Audit
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

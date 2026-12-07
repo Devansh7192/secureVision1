@@ -8,7 +8,11 @@ interface SessionReport {
     status: string;
     startedAt: string;
     endedAt: string;
-    user: { name: string; email: string };
+    baselinePhoto?: string;
+    faceMatchStatus?: string;
+    idCardPhoto?: string;
+    idMatchStatus?: string;
+    user: { name: string; email: string; facePhoto?: string; idCardPhoto?: string };
     exam: { title: string };
     events: Array<{ id: string; type: string; severity: string; timestamp: string; payloadJson: object }>;
     flags: Array<{ id: string; ruleId: string; severity: string; confidence: number; notes: string; createdAt: string }>;
@@ -68,10 +72,46 @@ export default function ReportPage() {
 
         {/* Student info */}
         <div className="card" style={{ marginBottom: 20 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 16 }}>
-            <div>
-              <div style={{ fontWeight: 700, fontSize: '1.1rem' }}>{session.user.name}</div>
-              <div style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>{session.user.email}</div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 16 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+              {(session.baselinePhoto || session.user.facePhoto) ? (
+                <div style={{ width: 56, height: 56, borderRadius: '50%', overflow: 'hidden', border: '2px solid var(--accent)', flexShrink: 0 }}>
+                  <img
+                    src={session.baselinePhoto || session.user.facePhoto}
+                    alt="Examinee Check-In"
+                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                  />
+                </div>
+              ) : (
+                <div style={{ width: 56, height: 56, borderRadius: '50%', background: 'rgba(255,255,255,0.05)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.5rem', border: '1px solid var(--border)' }}>
+                  👤
+                </div>
+              )}
+              <div>
+                <div style={{ fontWeight: 700, fontSize: '1.1rem' }}>{session.user.name}</div>
+                <div style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>{session.user.email}</div>
+                {(() => {
+                  const hasFaceMismatch =
+                    session.faceMatchStatus === 'MISMATCH' ||
+                    (session.flags || []).some((f) => f.ruleId === 'FACE_MISMATCH' || f.ruleId === 'MULTIPLE_FACES');
+                  const hasIdMismatch =
+                    session.idMatchStatus === 'MISMATCH' ||
+                    (session.flags || []).some((f) => f.ruleId === 'ID_MISMATCH' || f.ruleId === 'NO_ID_DETECTED');
+                  return (
+                    <div style={{ marginTop: 6, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                        Identity Audit:
+                      </span>
+                      <span className={`badge ${hasFaceMismatch ? 'badge-red' : 'badge-green'}`} style={{ fontSize: '0.7rem' }}>
+                        {hasFaceMismatch ? '🚨 Face Mismatch Flagged' : '✓ Face Verified'}
+                      </span>
+                      <span className={`badge ${hasIdMismatch ? 'badge-red' : 'badge-blue'}`} style={{ fontSize: '0.7rem' }}>
+                        {hasIdMismatch ? '🚨 ID Card Mismatch' : '🪪 ID Verified'}
+                      </span>
+                    </div>
+                  );
+                })()}
+              </div>
             </div>
             <span className={`badge ${session.status === 'COMPLETED' ? 'badge-green' : session.status === 'FLAGGED' ? 'badge-red' : 'badge-blue'}`}>
               {session.status}

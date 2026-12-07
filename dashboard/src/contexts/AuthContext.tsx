@@ -6,6 +6,8 @@ interface User {
   name: string;
   email: string;
   role: string;
+  facePhoto?: string | null;
+  idCardPhoto?: string | null;
 }
 
 interface AuthContextType {
@@ -24,13 +26,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const savedToken = localStorage.getItem('token');
+    const savedToken = sessionStorage.getItem('token');
     if (savedToken) {
       setToken(savedToken);
       api.get('/auth/me')
         .then((r) => setUser(r.data.user))
         .catch(() => {
-          localStorage.removeItem('token');
+          sessionStorage.removeItem('token');
           setToken(null);
         })
         .finally(() => setLoading(false));
@@ -40,13 +42,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   function loginWithToken(newToken: string, newUser: User) {
-    localStorage.setItem('token', newToken);
+    sessionStorage.setItem('token', newToken);
     setToken(newToken);
     setUser(newUser);
   }
 
   function logout() {
-    localStorage.removeItem('token');
+    sessionStorage.removeItem('token');
     setToken(null);
     setUser(null);
   }

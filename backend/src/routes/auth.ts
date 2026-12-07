@@ -14,6 +14,8 @@ const RegisterSchema = z.object({
   email: z.string().email(),
   password: z.string().min(6),
   role: z.enum(['STUDENT', 'PROFESSOR']).default('STUDENT'),
+  facePhoto: z.string().optional(),
+  idCardPhoto: z.string().optional(),
 });
 
 const LoginSchema = z.object({
@@ -41,7 +43,33 @@ router.post('/register', async (req: Request, res: Response) => {
   try {
     const existing = await prisma.user.findUnique({ where: { email } });
     if (existing) {
-      res.status(409).json({ error: 'Email already registered' });
+      // If user exists and provides their password, update their profile and biometric credentials seamlessly
+      const isValid = existing.password ? await bcrypt.compare(password, existing.password) : true;
+      if (isValid) {
+        const updated = await prisma.user.update({
+          where: { id: existing.id },
+          data: {
+            name,
+            role,
+            ...(body.data.facePhoto ? { facePhoto: body.data.facePhoto } : {}),
+            ...(body.data.idCardPhoto ? { idCardPhoto: body.data.idCardPhoto } : {}),
+          },
+        });
+        const token = signToken({ id: updated.id, email: updated.email, role: updated.role });
+        res.status(200).json({
+          token,
+          user: {
+            id: updated.id,
+            name: updated.name,
+            email: updated.email,
+            role: updated.role,
+            facePhoto: updated.facePhoto,
+            idCardPhoto: updated.idCardPhoto,
+          },
+        });
+        return;
+      }
+      res.status(409).json({ error: 'Email already registered. Please sign in or check your password.' });
       return;
     }
 
@@ -53,11 +81,23 @@ router.post('/register', async (req: Request, res: Response) => {
         email,
         password: passwordHash,
         role,
+        facePhoto: body.data.facePhoto || null,
+        idCardPhoto: body.data.idCardPhoto || null,
       },
     });
 
     const token = signToken({ id: user.id, email: user.email, role: user.role });
-    res.status(201).json({ token, user: { id: user.id, name: user.name, email: user.email, role: user.role } });
+    res.status(201).json({
+      token,
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        facePhoto: user.facePhoto,
+        idCardPhoto: user.idCardPhoto,
+      },
+    });
   } catch (err) {
     logger.error(`Registration error: ${(err as Error).message}`);
     res.status(500).json({ error: 'Internal server error during registration' });
@@ -88,7 +128,17 @@ router.post('/login', async (req: Request, res: Response) => {
     }
 
     const token = signToken({ id: user.id, email: user.email, role: user.role });
-    res.json({ token, user: { id: user.id, name: user.name, email: user.email, role: user.role } });
+    res.json({
+      token,
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        facePhoto: user.facePhoto,
+        idCardPhoto: user.idCardPhoto,
+      },
+    });
   } catch (err) {
     logger.error(`Login error: ${(err as Error).message}`);
     res.status(500).json({ error: 'Internal server error during login' });
@@ -162,7 +212,17 @@ router.post('/google', async (req: Request, res: Response) => {
     }
 
     const token = signToken({ id: user.id, email: user.email, role: user.role });
-    res.json({ token, user: { id: user.id, name: user.name, email: user.email, role: user.role } });
+    res.json({
+      token,
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        facePhoto: user.facePhoto,
+        idCardPhoto: user.idCardPhoto,
+      },
+    });
   } catch (err) {
     logger.error(`Google auth error: ${(err as Error).message}`);
     res.status(401).json({ error: 'Google token verification failed' });
@@ -183,7 +243,7 @@ router.get('/me', async (req: Request, res: Response) => {
     const decoded = jwt.verify(authHeader.split(' ')[1], process.env.JWT_SECRET!) as { id: string };
     const user = await prisma.user.findUnique({
       where: { id: decoded.id },
-      select: { id: true, name: true, email: true, role: true },
+      select: { id: true, name: true, email: true, role: true, facePhoto: true, idCardPhoto: true },
     });
     if (!user) {
       res.status(404).json({ error: 'User not found' });
@@ -192,6 +252,66 @@ router.get('/me', async (req: Request, res: Response) => {
     res.json({ user });
   } catch {
     res.status(401).json({ error: 'Invalid token' });
+  }
+});
+
+/**
+ * POST /api/auth/update-face-photo
+ * Allows an existing student user to register or update their reference face photo.
+ */
+router.post('/update-face-photo', async (req: Request, res: Response) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader?.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  const { facePhoto } = req.body;
+  if (!facePhoto) {
+    res.status(400).json({ error: 'facePhoto is required' });
+    return;
+  }
+  try {
+    const decoded = jwt.verify(authHeader.split(' ')[1], process.env.JWT_SECRET!) as { id: string };
+    const user = await prisma.user.update({
+      where: { id: decoded.id },
+      data: { facePhoto },
+      select: { id: true, name: true, email: true, role: true, facePhoto: true, idCardPhoto: true },
+    });
+    logger.info(`Updated reference face photo for user ${user.id} (${user.email})`);
+    res.json({ success: true, user });
+  } catch (err: any) {
+    logger.error(`Error updating face photo: ${err.message}`);
+    res.status(500).json({ error: 'Failed to update reference face photo' });
+  }
+});
+
+/**
+ * POST /api/auth/update-id-card
+ * Allows an existing student user to register or update their institutional ID card image.
+ */
+router.post('/update-id-card', async (req: Request, res: Response) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader?.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  const { idCardPhoto } = req.body;
+  if (!idCardPhoto) {
+    res.status(400).json({ error: 'idCardPhoto is required' });
+    return;
+  }
+  try {
+    const decoded = jwt.verify(authHeader.split(' ')[1], process.env.JWT_SECRET!) as { id: string };
+    const user = await prisma.user.update({
+      where: { id: decoded.id },
+      data: { idCardPhoto },
+      select: { id: true, name: true, email: true, role: true, facePhoto: true, idCardPhoto: true },
+    });
+    logger.info(`Updated student ID card for user ${user.id} (${user.email})`);
+    res.json({ success: true, user });
+  } catch (err: any) {
+    logger.error(`Error updating student ID card: ${err.message}`);
+    res.status(500).json({ error: 'Failed to update student ID card' });
   }
 });
 

@@ -269,13 +269,13 @@ async function startWebcamProctoring() {
     }
 
     const canvas = document.createElement('canvas');
-    canvas.width = 160;
-    canvas.height = 120;
+    canvas.width = 320;
+    canvas.height = 240;
     canvas.style.display = 'none';
     document.body.appendChild(canvas);
 
     webcamStream = await navigator.mediaDevices.getUserMedia({
-      video: { width: 160, height: 120 }
+      video: { width: 320, height: 240 }
     });
     video.srcObject = webcamStream;
 
@@ -285,7 +285,7 @@ async function startWebcamProctoring() {
         const ctx = canvas.getContext('2d');
         if (ctx && video.readyState === video.HAVE_ENOUGH_DATA) {
           ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.5);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.65);
           socket.emit('student:webcam', {
             sessionId: state.session.id,
             image: dataUrl,
@@ -389,12 +389,123 @@ function stopMicProctoring() {
   console.log('[Mic] Stream stopped.');
 }
 
-// === Auth ===
+// === Auth & Biometric Check-in ===
 let backendUrl = 'http://localhost:3001';
+let pendingExamData = null;
+let checkinStream = null;
+let checkinFacePhoto = null;
+let checkinIdCardPhoto = null;
+let checkinStep = 'face'; // 'face' | 'id'
+
+function setCheckinStep(step) {
+  checkinStep = step;
+  const guideFace = document.getElementById('guide-face-oval');
+  const guideId = document.getElementById('guide-id-rect');
+  const tabFace = document.getElementById('tab-step-face');
+  const tabId = document.getElementById('tab-step-id');
+  const statusText = document.getElementById('guide-status-text');
+  const snapBtn = document.getElementById('btn-snap-current');
+
+  if (step === 'face') {
+    guideFace?.classList.remove('hidden');
+    guideId?.classList.add('hidden');
+    tabFace?.classList.add('btn-primary');
+    tabFace?.classList.remove('btn-outline');
+    tabId?.classList.remove('btn-primary');
+    tabId?.classList.add('btn-outline');
+    if (statusText) statusText.textContent = 'Align Face in Oval';
+    if (snapBtn) snapBtn.textContent = '📸 Snap Face Photo';
+  } else {
+    guideFace?.classList.add('hidden');
+    guideId?.classList.remove('hidden');
+    tabId?.classList.add('btn-primary');
+    tabId?.classList.remove('btn-outline');
+    tabFace?.classList.remove('btn-primary');
+    tabFace?.classList.add('btn-outline');
+    if (statusText) statusText.textContent = 'Hold Student ID Card in Box';
+    if (snapBtn) snapBtn.textContent = '🪪 Snap Student ID Card';
+  }
+}
+
+document.getElementById('tab-step-face')?.addEventListener('click', () => setCheckinStep('face'));
+document.getElementById('tab-step-id')?.addEventListener('click', () => setCheckinStep('id'));
+
+document.getElementById('btn-snap-current')?.addEventListener('click', () => {
+  const canvas = document.getElementById('checkin-canvas');
+  const video = document.getElementById('checkin-webcam-preview');
+  const errorEl = document.getElementById('checkin-error');
+
+  if (!canvas || !video || video.readyState < video.HAVE_CURRENT_DATA) {
+    if (errorEl) {
+      errorEl.textContent = 'Please wait for camera stream to initialize.';
+      errorEl.classList.remove('hidden');
+    }
+    return;
+  }
+
+  const ctx = canvas.getContext('2d');
+  canvas.width = video.videoWidth || 340;
+  canvas.height = video.videoHeight || 255;
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  const snapshot = canvas.toDataURL('image/jpeg', 0.85);
+
+  if (checkinStep === 'face') {
+    checkinFacePhoto = snapshot;
+    const pill = document.getElementById('status-face-pill');
+    if (pill) {
+      pill.textContent = 'Captured ✅';
+      pill.style.color = '#22c55e';
+    }
+    // Auto advance to ID card step
+    setCheckinStep('id');
+  } else {
+    checkinIdCardPhoto = snapshot;
+    const pill = document.getElementById('status-id-pill');
+    if (pill) {
+      pill.textContent = 'Captured ✅';
+      pill.style.color = '#22c55e';
+    }
+  }
+  if (errorEl) errorEl.classList.add('hidden');
+});
+
 window.electronAPI.getBackendUrl().then(url => {
   backendUrl = url;
   connectSocket(url);
 });
+
+async function startCheckinCamera() {
+  const video = document.getElementById('checkin-webcam-preview');
+  const errorEl = document.getElementById('checkin-error');
+  if (errorEl) errorEl.classList.add('hidden');
+
+  try {
+    if (checkinStream) {
+      checkinStream.getTracks().forEach(t => t.stop());
+    }
+    checkinStream = await navigator.mediaDevices.getUserMedia({
+      video: { width: 320, height: 240 }
+    });
+    if (video) {
+      video.srcObject = checkinStream;
+    }
+  } catch (err) {
+    console.error('Failed to open check-in camera:', err);
+    if (errorEl) {
+      errorEl.textContent = 'Camera access required for face verification: ' + err.message;
+      errorEl.classList.remove('hidden');
+    }
+  }
+}
+
+function stopCheckinCamera() {
+  if (checkinStream) {
+    checkinStream.getTracks().forEach(t => t.stop());
+    checkinStream = null;
+  }
+  const video = document.getElementById('checkin-webcam-preview');
+  if (video) video.srcObject = null;
+}
 
 document.getElementById('btn-verify-code').addEventListener('click', async () => {
   const codeInput = document.getElementById('inp-access-code');
@@ -430,9 +541,141 @@ document.getElementById('btn-verify-code').addEventListener('click', async () =>
     }
 
     const data = await res.json();
-    console.log('Exam verified! Starting session:', data.sessionId);
+    console.log('Code verified! Proceeding to Biometric Face & ID Check-in:', data.sessionId);
     
-    // Save state
+    pendingExamData = data;
+    checkinFacePhoto = null;
+    checkinIdCardPhoto = null;
+
+    const facePill = document.getElementById('status-face-pill');
+    const idPill = document.getElementById('status-id-pill');
+    if (facePill) { facePill.textContent = 'Pending'; facePill.style.color = '#f59e0b'; }
+    if (idPill) { idPill.textContent = 'Pending'; idPill.style.color = '#f59e0b'; }
+
+    // Display registered student profile info if present
+    const badge = document.getElementById('checkin-user-badge');
+    const faceImg = document.getElementById('checkin-registered-photo');
+    const idImg = document.getElementById('checkin-registered-id-img');
+    const idPreview = document.getElementById('checkin-registered-id-preview');
+    const nameEl = document.getElementById('checkin-student-name');
+
+    if (data.user?.facePhoto || data.user?.idCardPhoto) {
+      if (badge) badge.classList.remove('hidden');
+      if (nameEl) nameEl.textContent = data.user.name || 'Verified Student';
+      if (faceImg && data.user?.facePhoto) {
+        faceImg.src = data.user.facePhoto;
+      }
+      if (idPreview && idImg && data.user?.idCardPhoto) {
+        idImg.src = data.user.idCardPhoto;
+        idPreview.classList.remove('hidden');
+      } else if (idPreview) {
+        idPreview.classList.add('hidden');
+      }
+    } else if (badge) {
+      badge.classList.add('hidden');
+    }
+
+    setCheckinStep('face');
+    showView('view-face-checkin');
+    startCheckinCamera();
+
+  } catch (err) {
+    console.error('CRITICAL CODE VERIFICATION EXCEPTION:', err);
+    if (errorEl) {
+      errorEl.textContent = 'Connection error: ' + err.message;
+      errorEl.className = 'alert alert-error';
+      errorEl.classList.remove('hidden');
+    }
+  }
+});
+
+document.getElementById('btn-capture-face').addEventListener('click', async () => {
+  if (!pendingExamData) {
+    showView('view-login');
+    return;
+  }
+
+  const canvas = document.getElementById('checkin-canvas');
+  const video = document.getElementById('checkin-webcam-preview');
+  const errorEl = document.getElementById('checkin-error');
+
+  // Fallback: if user didn't hit snap manually, capture current frame
+  if (!checkinFacePhoto && canvas && video && video.readyState >= video.HAVE_CURRENT_DATA) {
+    const ctx = canvas.getContext('2d');
+    canvas.width = video.videoWidth || 340;
+    canvas.height = video.videoHeight || 255;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    checkinFacePhoto = canvas.toDataURL('image/jpeg', 0.85);
+  }
+
+  if (!checkinFacePhoto) {
+    if (errorEl) {
+      errorEl.textContent = 'Please snap your face photo before proceeding.';
+      errorEl.classList.remove('hidden');
+    }
+    return;
+  }
+
+  // If no separate ID card snapped, fallback to using face/environment snapshot
+  if (!checkinIdCardPhoto && canvas && video && video.readyState >= video.HAVE_CURRENT_DATA) {
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    checkinIdCardPhoto = canvas.toDataURL('image/jpeg', 0.85);
+  }
+
+  const captureBtn = document.getElementById('btn-capture-face');
+  if (captureBtn) {
+    captureBtn.disabled = true;
+    captureBtn.textContent = 'Verifying Credentials...';
+  }
+
+  try {
+    // 1. Register and verify face photo against registered profile
+    const faceRes = await fetch(`${backendUrl}/api/sessions/${pendingExamData.sessionId}/checkin-face`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${pendingExamData.token}`,
+      },
+      body: JSON.stringify({
+        photo: checkinFacePhoto,
+        userId: pendingExamData.user?.id,
+      }),
+    });
+    const faceResult = await faceRes.json().catch(() => ({}));
+    console.log('[Check-in Face Verification Result]:', faceResult);
+
+    // 2. Register and verify student ID card against registered profile
+    if (checkinIdCardPhoto) {
+      const idRes = await fetch(`${backendUrl}/api/sessions/${pendingExamData.sessionId}/checkin-id-card`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${pendingExamData.token}`,
+        },
+        body: JSON.stringify({
+          photo: checkinIdCardPhoto,
+          userId: pendingExamData.user?.id,
+        }),
+      });
+      const idResult = await idRes.json().catch(() => ({}));
+      console.log('[Check-in ID Verification Result]:', idResult);
+
+      if (idResult.matched === false) {
+        console.warn('⚠️ Student ID Mismatch Alert!');
+        showAlert('⚠️ Student ID Warning: Presented ID does not match registered profile. Flagged to proctor.', 'error');
+      }
+    }
+
+    if (faceResult.matched === false) {
+      console.warn('⚠️ Biometric Impersonation Alert!');
+      showAlert('⚠️ Identity Warning: Face does not match registered profile. Flagged to proctor.', 'error');
+    }
+
+    stopCheckinCamera();
+
+    const data = pendingExamData;
+    // Save session state
     state.token = data.token;
     state.user = data.user;
     state.session = { id: data.sessionId, token: data.sessionToken };
@@ -445,7 +688,7 @@ document.getElementById('btn-verify-code').addEventListener('click', async () =>
     // Start native daemon proctoring
     window.electronAPI.startProtection(data.sessionToken);
 
-    // Auto-Fullscreen (Try both HTML5 API and Electron IPC)
+    // Auto-Fullscreen
     try {
       document.documentElement.requestFullscreen?.();
     } catch (err) {
@@ -456,7 +699,6 @@ document.getElementById('btn-verify-code').addEventListener('click', async () =>
     // Dynamically connect Socket.IO and join session
     connectSocket(backendUrl);
 
-    // Give socket a tiny moment to connect before joining
     setTimeout(() => {
       socket?.emit('student:join', { sessionId: data.sessionId });
     }, 800);
@@ -470,13 +712,23 @@ document.getElementById('btn-verify-code').addEventListener('click', async () =>
     startMicProctoring();
 
   } catch (err) {
-    console.error('CRITICAL CODE VERIFICATION EXCEPTION:', err);
+    console.error('Error during biometric check-in submission:', err);
     if (errorEl) {
-      errorEl.textContent = 'Connection error: ' + err.message;
-      errorEl.className = 'alert alert-error';
+      errorEl.textContent = 'Failed to register face: ' + err.message;
       errorEl.classList.remove('hidden');
     }
+  } finally {
+    if (captureBtn) {
+      captureBtn.disabled = false;
+      captureBtn.textContent = '📸 Capture Photo & Begin Exam';
+    }
   }
+});
+
+document.getElementById('btn-cancel-checkin').addEventListener('click', () => {
+  stopCheckinCamera();
+  pendingExamData = null;
+  showView('view-login');
 });
 
 document.getElementById('btn-logout').addEventListener('click', () => {

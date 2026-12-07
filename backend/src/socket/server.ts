@@ -3,6 +3,7 @@ import { Server, Socket } from 'socket.io';
 import jwt from 'jsonwebtoken';
 import { prisma } from '../utils/prismaClient';
 import { logger } from '../utils/logger';
+import { faceAuthService } from '../services/faceAuthService';
 
 let io: Server | null = null;
 
@@ -82,11 +83,30 @@ export function initSocketIO(httpServer: HttpServer) {
       logger.info(`Student ${user.email} joined session ${sessionId}`);
       socket.emit('session:started', { sessionId, startedAt: new Date() });
 
-      // Notify professor dashboard
+      // Notify professor dashboard (include any flags generated during check-in)
+      const [userRecord, existingFlags] = await Promise.all([
+        prisma.user.findUnique({ where: { id: user.id } }),
+        prisma.flag.findMany({ where: { sessionId }, orderBy: { createdAt: 'desc' } }),
+      ]);
       examNs.to(`professor:${session.examId}`).emit('student:entered', {
         sessionId,
         studentId: user.id,
         studentEmail: user.email,
+        baselinePhoto: session.baselinePhoto,
+        registeredPhoto: userRecord?.facePhoto || null,
+        idCardPhoto: session.idCardPhoto,
+        registeredIdCard: userRecord?.idCardPhoto || null,
+        faceMatchStatus: session.faceMatchStatus,
+        idMatchStatus: session.idMatchStatus,
+        flags: existingFlags.map((f) => ({
+          id: f.id,
+          ruleId: f.ruleId,
+          severity: f.severity,
+          confidence: f.confidence,
+          name: f.notes || f.ruleId,
+          timestamp: f.createdAt.toISOString(),
+          createdAt: f.createdAt.toISOString(),
+        })),
         joinedAt: new Date(),
       });
     });
@@ -104,7 +124,7 @@ export function initSocketIO(httpServer: HttpServer) {
       const sessions = await prisma.session.findMany({
         where: { examId, status: { not: 'PENDING' } },
         include: {
-          user: { select: { id: true, name: true, email: true } },
+          user: { select: { id: true, name: true, email: true, facePhoto: true, idCardPhoto: true } },
           flags: true,
           events: {
             orderBy: { timestamp: 'desc' },
@@ -119,6 +139,12 @@ export function initSocketIO(httpServer: HttpServer) {
         user: s.user,
         status: s.status,
         startedAt: s.startedAt,
+        baselinePhoto: s.baselinePhoto,
+        registeredPhoto: s.user.facePhoto || null,
+        idCardPhoto: s.idCardPhoto,
+        registeredIdCard: s.user.idCardPhoto || null,
+        faceMatchStatus: s.faceMatchStatus,
+        idMatchStatus: s.idMatchStatus,
         flags: s.flags,
         events: s.events,
       }));
@@ -195,6 +221,11 @@ export function initSocketIO(httpServer: HttpServer) {
       examNs.to(`professor:${session.examId}`).emit('student:webcam', {
         sessionId,
         image,
+      });
+
+      // Continuous face verification against baseline check-in photo
+      faceAuthService.analyzeLiveFrame(sessionId, image).catch((err) => {
+        logger.error(`[FaceAuth] Error in continuous verification: ${err.message}`);
       });
     });
 

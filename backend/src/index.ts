@@ -70,7 +70,35 @@ app.use('/api/reports', reportRoutes);
 app.use('/api/evidence', evidenceRoutes);
 app.use('/api/classrooms', classroomRoutes);
 
-// Health check
+// Root and Health check
+app.get('/', (_req, res) => {
+  res.send(`
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <title>secureVision API</title>
+        <style>
+          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0b0f19; color: #e2e8f0; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 90vh; margin: 0; }
+          .card { background: #151d2f; border: 1px solid #1e293b; border-radius: 16px; padding: 36px 48px; text-align: center; box-shadow: 0 10px 25px rgba(0,0,0,0.5); max-width: 480px; }
+          h2 { margin: 0 0 12px; color: #38bdf8; font-size: 24px; }
+          p { color: #94a3b8; font-size: 15px; line-height: 1.5; margin: 0 0 24px; }
+          .badge { display: inline-block; background: #064e3b; color: #34d399; padding: 4px 12px; border-radius: 9999px; font-size: 13px; font-weight: 600; margin-bottom: 20px; }
+          .btn { display: inline-block; background: #2563eb; color: #ffffff; padding: 12px 24px; border-radius: 8px; font-weight: 600; font-size: 15px; text-decoration: none; transition: background 0.2s; }
+          .btn:hover { background: #1d4ed8; }
+        </style>
+      </head>
+      <body>
+        <div class="card">
+          <div class="badge">● Online</div>
+          <h2>🔒 secureVision API Backend</h2>
+          <p>The backend service is running and healthy on port 3001. The web interface is hosted on port 5173.</p>
+          <a class="btn" href="http://localhost:5173">Open Professor Dashboard (Port 5173) &rarr;</a>
+        </div>
+      </body>
+    </html>
+  `);
+});
+
 app.get('/health', (_req, res) => {
   res.json({ status: 'ok', time: new Date().toISOString() });
 });

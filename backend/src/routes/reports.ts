@@ -15,7 +15,7 @@ router.get(
     const session = await prisma.session.findUnique({
       where: { id: req.params.sessionId },
       include: {
-        user: { select: { id: true, name: true, email: true } },
+        user: { select: { id: true, name: true, email: true, facePhoto: true, idCardPhoto: true } },
         exam: { select: { id: true, title: true, ownerId: true } },
         events: { orderBy: { timestamp: 'asc' } },
         flags: { orderBy: { createdAt: 'asc' } },
@@ -68,7 +68,7 @@ router.get(
     const sessions = await prisma.session.findMany({
       where: { examId: req.params.examId },
       include: {
-        user: { select: { name: true, email: true } },
+        user: { select: { name: true, email: true, facePhoto: true, idCardPhoto: true } },
         _count: { select: { events: true, flags: true } },
       },
       orderBy: { createdAt: 'desc' },

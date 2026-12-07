@@ -118,9 +118,54 @@ export default function StudentPortal() {
 
   return (
     <>
-      <div className="page-header">
-        <p className="page-subtitle">Welcome back,</p>
-        <h1 className="page-title">{user?.name} 🎓</h1>
+      <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
+        <div>
+          <p className="page-subtitle">Welcome back,</p>
+          <h1 className="page-title">{user?.name} 🎓</h1>
+        </div>
+
+        {/* Biometric & ID Status Pill */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '16px', background: 'rgba(255,255,255,0.04)', padding: '8px 16px', borderRadius: '12px', border: '1px solid var(--border)' }}>
+          {/* Face Status */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            {user?.facePhoto ? (
+              <img
+                src={user.facePhoto}
+                alt="Registered Biometric Face"
+                style={{ width: '38px', height: '38px', borderRadius: '50%', objectFit: 'cover', border: '2px solid #22c55e' }}
+              />
+            ) : (
+              <span style={{ fontSize: '1.3rem' }}>📸</span>
+            )}
+            <div>
+              <div style={{ fontSize: '0.78rem', fontWeight: 700, color: user?.facePhoto ? '#22c55e' : '#f59e0b' }}>
+                {user?.facePhoto ? '🛡️ Face Verified' : 'Face Pending'}
+              </div>
+              <div style={{ fontSize: '0.68rem', color: 'var(--text-secondary)' }}>Biometric Profile</div>
+            </div>
+          </div>
+
+          <div style={{ width: '1px', height: '28px', background: 'var(--border)' }} />
+
+          {/* ID Card Status */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            {user?.idCardPhoto ? (
+              <img
+                src={user.idCardPhoto}
+                alt="Registered Student ID"
+                style={{ width: '44px', height: '30px', borderRadius: '4px', objectFit: 'cover', border: '2px solid #38bdf8' }}
+              />
+            ) : (
+              <span style={{ fontSize: '1.3rem' }}>🪪</span>
+            )}
+            <div>
+              <div style={{ fontSize: '0.78rem', fontWeight: 700, color: user?.idCardPhoto ? '#38bdf8' : '#f59e0b' }}>
+                {user?.idCardPhoto ? '🪪 ID Card On File' : 'ID Pending'}
+              </div>
+              <div style={{ fontSize: '0.68rem', color: 'var(--text-secondary)' }}>Student Identity</div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div className="page-body">
